@@ -2,9 +2,8 @@ import pandas as pd
 import pulp
 from collections import deque
 
-# -------------------------------------------------------------------
-# 1) VERİ SETİ: Aktiviteler, öncüller, süreler, maliyetler
-# -------------------------------------------------------------------
+
+# Creating the dataset
 
 def create_project_dataframe():
     data = [
@@ -39,12 +38,12 @@ def create_project_dataframe():
         ]
     )
 
-    # Önce/sonra ilişkilerini listeye dönüştür
+    
     df["Pred_List"] = df["Predecessors"].apply(
         lambda s: [p.strip() for p in s.split(",") if p.strip()]
     )
 
-    # Lineer crash maliyet eğimi
+
     def slope(row):
         if row.Normal_Duration == row.Crash_Duration:
             return 0.0
@@ -55,9 +54,7 @@ def create_project_dataframe():
     return df
 
 
-# -------------------------------------------------------------------
-# 2) CPM – LP ile kritik yol ve proje süresi (verilen süre kolonuna göre)
-# -------------------------------------------------------------------
+# Finding critical path
 
 def solve_cpm_lp(df, duration_column="Normal_Duration"):
     activities = df["Activity"].tolist()
@@ -66,21 +63,21 @@ def solve_cpm_lp(df, duration_column="Normal_Duration"):
 
     model = pulp.LpProblem("CPM", pulp.LpMinimize)
 
-    # ES_i ≥ 0
+   
     ES = pulp.LpVariable.dicts("ES", activities, lowBound=0)
-    # Proje bitiş zamanı
+
     T = pulp.LpVariable("T", lowBound=0)
 
-    # Öncelik kısıtları: ES_j ≥ ES_i + d_i  (her öncül için)
+
     for j in activities:
         for i in preds[j]:
             model += ES[j] >= ES[i] + dur[i], f"prec_{i}_{j}"
 
-    # T ≥ EF_i
+
     for i in activities:
         model += T >= ES[i] + dur[i], f"makespan_{i}"
 
-    # Amaç: proje süresini minimize et
+  
     model += T
 
     model.solve(pulp.PULP_CBC_CMD(msg=False))
@@ -89,13 +86,13 @@ def solve_cpm_lp(df, duration_column="Normal_Duration"):
     EF_val = {a: ES_val[a] + dur[a] for a in activities}
     T_star = T.value()
 
-    # Successor list
+ 
     succ = {a: [] for a in activities}
     for j in activities:
         for i in preds[j]:
             succ[i].append(j)
 
-    # Topolojik sıralama
+   
     indeg = {a: 0 for a in activities}
     for j in activities:
         for i in preds[j]:
@@ -110,7 +107,7 @@ def solve_cpm_lp(df, duration_column="Normal_Duration"):
             if indeg[y] == 0:
                 q.append(y)
 
-    # Geri geçiş – LF, LS
+ 
     LF, LS = {}, {}
     for a in reversed(topo):
         if len(succ[a]) == 0:
@@ -130,10 +127,7 @@ def solve_cpm_lp(df, duration_column="Normal_Duration"):
         "critical_activities": critical_activities,
     }
 
-
-# -------------------------------------------------------------------
-# 3) Tek bir deadline T için time–cost LP: direkt maliyet minimizasyonu
-# -------------------------------------------------------------------
+# 3) Iterating on different T values to find the total project cost and minimize it
 
 def solve_direct_cost_for_deadline(df, deadline_T):
     activities = df["Activity"].tolist()
@@ -149,30 +143,28 @@ def solve_direct_cost_for_deadline(df, deadline_T):
     for _, row in df.iterrows():
         a = row.Activity
 
-        # Süre sınırları (crash ≤ d ≤ normal)
         model += d[a] >= row.Crash_Duration
         model += d[a] <= row.Normal_Duration
 
         if row.Normal_Duration == row.Crash_Duration:
-            # Süre sabitse
             model += d[a] == row.Normal_Duration
             direct_cost_terms.append(row.Normal_Cost)
         else:
             slope = row.Crash_Slope
-            # C(a) = C_N + slope * (Normal - d)
+          
             direct_cost_terms.append(row.Normal_Cost + slope * (row.Normal_Duration - d[a]))
 
-    # Öncelik kısıtları: s_j ≥ s_i + d_i
+
     for _, row in df.iterrows():
         j = row.Activity
         for i in preds[j]:
             model += s[j] >= s[i] + d[i], f"prec_{i}_{j}"
 
-    # Deadline: tüm aktiviteler T'den önce bitsin
+
     for a in activities:
         model += s[a] + d[a] <= deadline_T, f"deadline_{a}"
 
-    # Amaç: toplam direkt maliyet
+
     model += pulp.lpSum(direct_cost_terms)
 
     model.solve(pulp.PULP_CBC_CMD(msg=False))
@@ -194,9 +186,8 @@ def solve_direct_cost_for_deadline(df, deadline_T):
     }
 
 
-# -------------------------------------------------------------------
-# 4)Finding critical path scenario based
-# -------------------------------------------------------------------
+
+# Finding critical path scenario based
 
 def critical_from_solution(df, start_times, durations):
     activities = df["Activity"].tolist()
@@ -240,9 +231,8 @@ def critical_from_solution(df, start_times, durations):
     return T, ES, EF, slack, critical
 
 
-# -------------------------------------------------------------------
-# 5) Time-cost trade off analysis
-# -------------------------------------------------------------------
+# Time-cost trade off analysis
+
 
 def run_time_cost_analysis(df, due_date=220, penalty_per_day=150):
 
@@ -291,10 +281,7 @@ def run_time_cost_analysis(df, due_date=220, penalty_per_day=150):
     best = min(all_results, key=lambda r: r["TotalCost"])
     return best, all_results
 
-
-# -------------------------------------------------------------------
-# MAIN
-# -------------------------------------------------------------------
+# Running
 
 if __name__ == "__main__":
     df = create_project_dataframe()
