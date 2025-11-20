@@ -1,311 +1,315 @@
 import pandas as pd
-import pulp
-from collections import deque
+import pulp as pl
+
+# ============================================================
+# 0) DATA: ACTIVITIES, DURATIONS, COSTS
+# ============================================================
+
+activities = [
+    ("A1",  [],                                      21, 483, 14, 731),
+    ("A2",  [],                                      35, 652, 29, 1071),
+    ("A3",  ["A2"],                                   34, 114, 22, 146),
+    ("A4",  ["A2"],                                   34, 281, 24, 428),
+    ("A5",  ["A2", "A1"],                             17, 159, 11, 261),
+    ("A6",  ["A4", "A3", "A5", "A2", "A1"],           25, 665, 17, 1160),
+    ("A7",  ["A5", "A6"],                             40, 333, 34, 595),
+    ("A8",  ["A2", "A4", "A3"],                       10, 664, 8, 1126),
+    ("A9",  ["A4", "A3", "A5", "A6"],                 22, 209, 18, 322),
+    ("A10", ["A6", "A5", "A2"],                       15, 323, 15, 420),
+    ("A11", ["A10", "A4"],                            21, 474, 16, 729),
+    ("A12", ["A5", "A4"],                             38, 844, 27, 1184),
+    ("A13", ["A7", "A8", "A10"],                      32, 492, 30, 741),
+    ("A14", ["A12", "A1", "A6", "A2"],                17, 669, 11, 953),
+    ("A15", ["A13", "A8", "A2", "A10", "A6"],         36, 279, 29, 408),
+    ("A16", ["A10", "A13", "A2", "A15"],              32, 579, 27, 943),
+    ("A17", ["A15", "A5", "A12", "A13", "A14"],       33, 429, 31, 738),
+    ("A18", ["A6", "A4", "A1", "A5", "A9"],           31, 521, 31, 865),
+    ("A19", ["A15", "A12"],                           39, 248, 32, 421),
+    ("A20", ["A12", "A7", "A16", "A15"],              14, 135, 14, 183),
+]
+
+names = [a for a, *_ in activities]
+preds = {a: P for a, P, *_ in activities}
+d_norm = {a: d for a, _, d, *_ in activities}
+d_crash = {a: dc for a, _, _, _, dc, _ in activities}
+c_norm = {a: cn for a, _, _, cn, _, _ in activities}
+c_crash = {a: cc for a, _, _, _, _, cc in activities}
 
 
-# Creating the dataset
+# ============================================================
+# 1) CPM COMPUTATION (ES, EF, LS, LF, SLACK, CRITICAL ACTIVITIES)
+# ============================================================
 
-def create_project_dataframe():
-    data = [
-        ("A1",  "",                    21, 483, 14, 731),
-        ("A2",  "",                    35, 652, 29, 1071),
-        ("A3",  "A2",                  34, 114, 22, 146),
-        ("A4",  "A2",                  34, 281, 24, 428),
-        ("A5",  "A2, A1",              17, 159, 11, 261),
-        ("A6",  "A4, A3, A5, A2, A1",  25, 665, 17, 1160),
-        ("A7",  "A5, A6",              40, 333, 34, 595),
-        ("A8",  "A2, A4, A3",          10, 664,  8, 1126),
-        ("A9",  "A4, A3, A5, A6",      22, 209, 18, 322),
-        ("A10", "A6, A5, A2",          15, 323, 15, 420),
-        ("A11", "A10, A4",             21, 474, 16, 729),
-        ("A12", "A5, A4",              38, 844, 27, 1184),
-        ("A13", "A7, A8, A10",         32, 492, 30, 741),
-        ("A14", "A12, A1, A6, A2",     17, 669, 11, 953),
-        ("A15", "A13, A8, A2, A10, A6",36, 279, 29, 408),
-        ("A16", "A10, A13, A2, A15",   32, 579, 27, 943),
-        ("A17", "A15, A5, A12, A13, A14",33,429, 31, 738),
-        ("A18", "A6, A4, A1, A5, A9",  31, 521, 31, 865),
-        ("A19", "A15, A12",            39, 248, 32, 421),
-        ("A20", "A12, A7, A16, A15",   14, 135, 14, 183),
-    ]
+def cpm(durations):
+    # Successor list
+    succs = {a: [] for a in names}
+    for a in names:
+        for p in preds[a]:
+            succs[p].append(a)
 
-    df = pd.DataFrame(
-        data,
-        columns=[
-            "Activity", "Predecessors",
-            "Normal_Duration", "Normal_Cost",
-            "Crash_Duration",  "Crash_Cost"
-        ]
-    )
-
-    
-    df["Pred_List"] = df["Predecessors"].apply(
-        lambda s: [p.strip() for p in s.split(",") if p.strip()]
-    )
-
-
-    def slope(row):
-        if row.Normal_Duration == row.Crash_Duration:
-            return 0.0
-        return (row.Crash_Cost - row.Normal_Cost) / (row.Normal_Duration - row.Crash_Duration)
-
-    df["Crash_Slope"] = df.apply(slope, axis=1)
-
-    return df
-
-
-# Finding critical path
-
-def solve_cpm_lp(df, duration_column="Normal_Duration"):
-    activities = df["Activity"].tolist()
-    preds = {row.Activity: row.Pred_List for _, row in df.iterrows()}
-    dur = dict(zip(df.Activity, df[duration_column]))
-
-    model = pulp.LpProblem("CPM", pulp.LpMinimize)
-
-   
-    ES = pulp.LpVariable.dicts("ES", activities, lowBound=0)
-
-    T = pulp.LpVariable("T", lowBound=0)
-
-
-    for j in activities:
-        for i in preds[j]:
-            model += ES[j] >= ES[i] + dur[i], f"prec_{i}_{j}"
-
-
-    for i in activities:
-        model += T >= ES[i] + dur[i], f"makespan_{i}"
-
-  
-    model += T
-
-    model.solve(pulp.PULP_CBC_CMD(msg=False))
-
-    ES_val = {a: ES[a].value() for a in activities}
-    EF_val = {a: ES_val[a] + dur[a] for a in activities}
-    T_star = T.value()
-
- 
-    succ = {a: [] for a in activities}
-    for j in activities:
-        for i in preds[j]:
-            succ[i].append(j)
-
-   
-    indeg = {a: 0 for a in activities}
-    for j in activities:
-        for i in preds[j]:
-            indeg[j] += 1
-    q = deque([a for a in activities if indeg[a] == 0])
-    topo = []
-    while q:
-        x = q.popleft()
-        topo.append(x)
-        for y in succ[x]:
-            indeg[y] -= 1
-            if indeg[y] == 0:
-                q.append(y)
-
- 
-    LF, LS = {}, {}
-    for a in reversed(topo):
-        if len(succ[a]) == 0:
-            LF[a] = T_star
+    # Forward pass
+    ES, EF = {}, {}
+    for a in names:
+        if not preds[a]:
+            ES[a] = 0.0
         else:
-            LF[a] = min(LS[s] for s in succ[a])
-        LS[a] = LF[a] - dur[a]
+            ES[a] = max(EF[p] for p in preds[a])
+        EF[a] = ES[a] + durations[a]
 
-    slack = {a: LS[a] - ES_val[a] for a in activities}
-    critical_activities = [a for a in activities if abs(slack[a]) < 1e-6]
+    # Terminal activities
+    terminal = [a for a in names if not succs[a]]
 
-    return {
-        "ES": ES_val,
-        "EF": EF_val,
-        "T": T_star,
-        "slack": slack,
-        "critical_activities": critical_activities,
-    }
+    # Project completion time = max EF among terminals
+    T = max(EF[a] for a in terminal)
 
-# 3) Iterating on different T values to find the total project cost and minimize it
-
-def solve_direct_cost_for_deadline(df, deadline_T):
-    activities = df["Activity"].tolist()
-    preds = {row.Activity: row.Pred_List for _, row in df.iterrows()}
-
-    model = pulp.LpProblem("TimeCost", pulp.LpMinimize)
-
-    s = pulp.LpVariable.dicts("start", activities, lowBound=0)
-    d = pulp.LpVariable.dicts("dur",   activities, lowBound=0)
-
-    direct_cost_terms = []
-
-    for _, row in df.iterrows():
-        a = row.Activity
-
-        model += d[a] >= row.Crash_Duration
-        model += d[a] <= row.Normal_Duration
-
-        if row.Normal_Duration == row.Crash_Duration:
-            model += d[a] == row.Normal_Duration
-            direct_cost_terms.append(row.Normal_Cost)
-        else:
-            slope = row.Crash_Slope
-          
-            direct_cost_terms.append(row.Normal_Cost + slope * (row.Normal_Duration - d[a]))
-
-
-    for _, row in df.iterrows():
-        j = row.Activity
-        for i in preds[j]:
-            model += s[j] >= s[i] + d[i], f"prec_{i}_{j}"
-
-
-    for a in activities:
-        model += s[a] + d[a] <= deadline_T, f"deadline_{a}"
-
-
-    model += pulp.lpSum(direct_cost_terms)
-
-    model.solve(pulp.PULP_CBC_CMD(msg=False))
-
-    status = pulp.LpStatus[model.status]
-    if status != "Optimal":
-        return {"feasible": False, "status": status}
-
-    direct_cost = pulp.value(model.objective)
-    start_times = {a: s[a].value() for a in activities}
-    durations   = {a: d[a].value() for a in activities}
-
-    return {
-        "feasible": True,
-        "status": status,
-        "direct_cost": direct_cost,
-        "start_times": start_times,
-        "durations": durations,
-    }
-
-
-
-# Finding critical path scenario based
-
-def critical_from_solution(df, start_times, durations):
-    activities = df["Activity"].tolist()
-    preds = {row.Activity: row.Pred_List for _, row in df.iterrows()}
-    succ = {a: [] for a in activities}
-
-    for j in activities:
-        for i in preds[j]:
-            succ[i].append(j)
-
-    ES = start_times
-    EF = {a: ES[a] + durations[a] for a in activities}
-    T = max(EF.values())
-
-    
-    indeg = {a: 0 for a in activities}
-    for j in activities:
-        for i in preds[j]:
-            indeg[j] += 1
-    q = deque([a for a in activities if indeg[a] == 0])
-    topo = []
-    while q:
-        x = q.popleft()
-        topo.append(x)
-        for y in succ[x]:
-            indeg[y] -= 1
-            if indeg[y] == 0:
-                q.append(y)
-
-    LF, LS = {}, {}
-    for a in reversed(topo):
-        if len(succ[a]) == 0:
+    # Backward pass
+    LS, LF = {}, {}
+    for a in reversed(names):
+        if a in terminal:
             LF[a] = T
         else:
-            LF[a] = min(LS[s] for s in succ[a])
+            LF[a] = min(LS[s] for s in succs[a])
         LS[a] = LF[a] - durations[a]
 
-    slack = {a: LS[a] - ES[a] for a in activities}
-    critical = [a for a in activities if abs(slack[a]) < 1e-6]
+    slack = {a: LS[a] - ES[a] for a in names}
+    crit_acts = [a for a in names if abs(slack[a]) < 1e-9]
 
-    return T, ES, EF, slack, critical
-
-
-# Time-cost trade off analysis
+    return T, crit_acts, ES, EF, LS, LF, slack
 
 
-def run_time_cost_analysis(df, due_date=220, penalty_per_day=150):
+print("=== CPM (forward–backward pass) with normal durations ===")
+T_norm, crit_acts, ES, EF, LS, LF, slack = cpm(d_norm)
+print(f"Project duration (normal) = {T_norm}")
+print("Critical activities:", crit_acts)
+print()
 
-    normal = solve_cpm_lp(df, "Normal_Duration")
-    crash  = solve_cpm_lp(df, "Crash_Duration")
-    T_max = int(round(normal["T"]))
-    T_min = int(round(crash["T"]))
+# Critical paths (DFS within critical activities)
+succs = {a: [] for a in names}
+for a in names:
+    for p in preds[a]:
+        succs[p].append(a)
 
-    print(f"Normal project duration : {T_max}")
-    print(f"Fully crashed duration  : {T_min}")
+terminal = [a for a in names if not succs[a]]
+starts = [a for a in names if not preds[a]]
 
-    start_T = max(due_date, T_min)
-    all_results = []
+crit_paths = []
 
-    for T in range(start_T, T_max + 1):
-        lp_res = solve_direct_cost_for_deadline(df, T)
-        if not lp_res["feasible"]:
-            continue
+def dfs(path):
+    last = path[-1]
+    if last in terminal:
+        crit_paths.append(path[:])
+        return
+    for s in succs[last]:
+        if s in crit_acts and abs(ES[s] - EF[last]) < 1e-9:
+            dfs(path + [s])
 
-        direct = lp_res["direct_cost"]
-        late_days = max(0, T - due_date)
-        penalty = late_days * penalty_per_day
-        total = direct + penalty
+for s in starts:
+    if s in crit_acts:
+        dfs([s])
 
-        
-        scen_T, ES, EF, slack, crit = critical_from_solution(
-            df, lp_res["start_times"], lp_res["durations"]
-        )
+print("Critical paths:")
+for p in crit_paths:
+    print(" -> ".join(p))
+print()
 
-        all_results.append({
-            "T": T,
-            "DirectCost": direct,
-            "LateDays": late_days,
-            "Penalty": penalty,
-            "TotalCost": total,
-            "durations": lp_res["durations"],
-            "start_times": lp_res["start_times"],
-            "critical_activities": crit,
-        })
+print("Activity times and slack:")
+for a in names:
+    print(
+        f"{a}: ES={ES[a]:6.1f}, EF={EF[a]:6.1f}, "
+        f"LS={LS[a]:6.1f}, LF={LF[a]:6.1f}, Slack={slack[a]:6.1f}"
+    )
+print()
 
-    print("\nTime–cost iterations (summary):")
-    print("T   Direct      Penalty     Total")
-    for r in all_results:
-        print(f"{r['T']:3d}  {r['DirectCost']:10.1f}  {r['Penalty']:10.1f}  {r['TotalCost']:10.1f}")
 
-    best = min(all_results, key=lambda r: r["TotalCost"])
-    return best, all_results
+# ============================================================
+# 2) CRITICAL PATH VIA LP (EARLIEST START TIME FORMULATION)
+# ============================================================
 
-# Running
+def solve_critical_path_lp(durations):
+    """
+    LP formulation with earliest start times t_i (AoN version of lecture notation).
 
-if __name__ == "__main__":
-    df = create_project_dataframe()
+        min   T
+        s.t.  t_j >= t_i + d_i   for all (i -> j)
+              T   >= t_i + d_i   for all i
+              t_i >= 0
+    """
+    t = pl.LpVariable.dicts("t", names, lowBound=0)
+    T = pl.LpVariable("T", lowBound=0)
 
-    # 1) Normal CPM
-    cpm_res = solve_cpm_lp(df, "Normal_Duration")
-    print("=== CPM with normal durations ===")
-    print("Project duration (normal) :", cpm_res["T"])
-    print("Critical activities       :", cpm_res["critical_activities"])
-    print()
+    m = pl.LpProblem("CriticalPathLP", pl.LpMinimize)
 
-    # 2) Time–cost trade-off analysis
-    best, all_rows = run_time_cost_analysis(df, due_date=220, penalty_per_day=150)
+    # precedence constraints
+    for j in names:
+        if preds[j]:
+            for i in preds[j]:
+                m += t[j] >= t[i] + durations[i]
+        else:
+            m += t[j] >= 0
 
-    print("\n=== BEST SCENARIO (with penalty) ===")
-    print("Best completion time T*   :", best["T"])
-    print("Total project cost        :", best["TotalCost"])
-    print("Direct cost               :", best["DirectCost"])
-    print("Late days                 :", best["LateDays"])
-    print("Penalty                   :", best["Penalty"])
-    print("Critical activities in best scenario:", best["critical_activities"])
+    # project completion
+    for i in names:
+        m += T >= t[i] + durations[i]
 
-    print("\nChosen durations (if < normal → crashed):")
-    for _, row in df.iterrows():
-        a = row.Activity
-        chosen = best["durations"][a]
-        print(f"{a}: {chosen:.1f}  (normal={row.Normal_Duration}, crash={row.Crash_Duration})")
+    m += T  # objective
+
+    m.solve(pl.PULP_CBC_CMD(msg=False))
+
+    t_sol = {i: pl.value(t[i]) for i in names}
+    T_star = pl.value(T)
+    return T_star, t_sol
+
+print("=== LP formulation for Critical Path (AoN) ===")
+T_lp, t_sol = solve_critical_path_lp(d_norm)
+print("LP project duration (T*) =", T_lp)
+print("Difference vs CPM       =", T_lp - T_norm)
+print()
+
+
+# ============================================================
+# 3) SLOPE AND INTERCEPT COMPUTATION (C_i(y_i) = b_i - a_i y_i)
+# ============================================================
+
+slopes = {}
+intercepts = {}
+for a in names:
+    if d_norm[a] == d_crash[a]:
+        slopes[a] = 0.0
+        intercepts[a] = c_norm[a]
+    else:
+        a_i = (c_crash[a] - c_norm[a]) / (d_norm[a] - d_crash[a])
+        b_i = c_norm[a] + a_i * d_norm[a]
+        slopes[a] = a_i
+        intercepts[a] = b_i
+
+df_params = pd.DataFrame({
+    'activity': names,
+    'd_norm': [d_norm[a] for a in names],
+    'd_crash': [d_crash[a] for a in names],
+    'c_norm': [c_norm[a] for a in names],
+    'c_crash': [c_crash[a] for a in names],
+    'a_i (slope)': [slopes[a] for a in names],
+    'b_i (intercept)': [intercepts[a] for a in names],
+})
+print("=== Time–cost parameters (a_i, b_i) ===")
+print(df_params.to_string(index=False))
+print()
+
+
+# ============================================================
+# 4) TERMINAL ACTIVITIES (not used as predecessor by any other)
+# ============================================================
+
+terminal_activities = [
+    a for a in names
+    if all(a not in P for _, P, *_ in activities)
+]
+
+print("Terminal activities (no successors):", terminal_activities)
+print()
+
+
+# ============================================================
+# 5) TIME–COST TRADE-OFF LP (AoN, FIXED PRECEDENCE)
+# ============================================================
+
+def solve_time_cost_lp(T_target):
+    """
+    Time–Cost Trade-off LP (AoN, consistent with lecture slides).
+
+    Variables:
+        t[i] : start time of activity i
+        y[i] : duration of activity i
+
+    Parameters:
+        d_norm[i], d_crash[i]
+        C_i(y_i) = b_i - a_i y_i
+
+    Model:
+        min   sum_i (b_i - a_i y_i)
+        s.t.  t[i] >= t[p] + y[p]   for all i, p in Pred(i)
+              d_crash[i] <= y[i] <= d_norm[i]
+              t[i] >= 0
+              t[i] + y[i] <= T_target  for all terminal activities i
+    """
+    t = pl.LpVariable.dicts("t", names, lowBound=0)
+    y = pl.LpVariable.dicts("y", names)
+
+    m = pl.LpProblem(f"TimeCost_T{T_target}", pl.LpMinimize)
+
+    # objective
+    m += pl.lpSum(intercepts[i] - slopes[i] * y[i] for i in names)
+
+    # duration bounds
+    for i in names:
+        m += y[i] >= d_crash[i]
+        m += y[i] <= d_norm[i]
+
+    # precedence (corrected): t[i] >= t[p] + y[p]
+    for i in names:
+        if preds[i]:
+            for p in preds[i]:
+                m += t[i] >= t[p] + y[p]
+        else:
+            m += t[i] >= 0
+
+    # project completion constraint: terminal activities must finish by T_target
+    for i in terminal_activities:
+        m += t[i] + y[i] <= T_target
+
+    m.solve(pl.PULP_CBC_CMD(msg=False))
+
+    status = pl.LpStatus[m.status]
+    if status != "Optimal":
+        print(f"Warning: status {status} for T={T_target}")
+
+    y_sol = {i: pl.value(y[i]) for i in names}
+    t_sol = {i: pl.value(t[i]) for i in names}
+    direct_cost = pl.value(m.objective)
+
+    return direct_cost, y_sol, t_sol
+
+
+print("=== Example: Time–cost LP for T = 220 ===")
+direct_220, y_220, t_220 = solve_time_cost_lp(220)
+print(f"Direct project cost at T=220: {direct_220:.2f}")
+print("Chosen durations y_i (T=220):")
+for a in names:
+    print(f"{a}: y={y_220[a]:5.1f}  (norm={d_norm[a]}, crash={d_crash[a]})")
+print()
+
+
+# ============================================================
+# 6) SUMMARY TABLE FOR ALL T FROM 248 DOWN TO 220 + BEST T*
+# ============================================================
+
+due_date = 220
+penalty = 150
+
+# iterate T from current normal duration (T_norm) down to deadline (220)
+T_values = list(range(int(T_norm), due_date - 1, -1))
+
+rows = []
+for T_target in T_values:
+    direct, _, _ = solve_time_cost_lp(T_target)
+    rows.append((T_target, direct))
+
+results_df = pd.DataFrame(rows, columns=["T", "DirectCost"])
+
+results_df["Penalty"] = results_df["T"].apply(
+    lambda T: penalty * max(0, T - due_date)
+)
+results_df["TotalCost"] = results_df["DirectCost"] + results_df["Penalty"]
+
+print("=== Time–cost summary (direct + penalty) for all T from 248 to 220 ===")
+print(results_df.to_string(index=False))
+print()
+
+best_row = results_df.loc[results_df["TotalCost"].idxmin()]
+print("=== Best completion time (with penalty) ===")
+print(best_row)
+print()
+
+print(f"Optimal T* = {best_row['T']} days")
+print(f"Direct cost at T* = {best_row['DirectCost']:.2f}")
+print(f"Total  cost at T* = {best_row['TotalCost']:.2f}")
