@@ -13,7 +13,7 @@ activities = [
     ("A5",  ["A2", "A1"],                             17, 159, 11, 261),
     ("A6",  ["A4", "A3", "A5", "A2", "A1"],           25, 665, 17, 1160),
     ("A7",  ["A5", "A6"],                             40, 333, 34, 595),
-    ("A8",  ["A2", "A4", "A3"],                       10, 664, 8, 1126),
+    ("A8",  ["A2", "A4", "A3"],                       10, 664,  8, 1126),
     ("A9",  ["A4", "A3", "A5", "A6"],                 22, 209, 18, 322),
     ("A10", ["A6", "A5", "A2"],                       15, 323, 15, 420),
     ("A11", ["A10", "A4"],                            21, 474, 16, 729),
@@ -30,7 +30,7 @@ activities = [
 
 names = [a for a, *_ in activities]
 preds = {a: P for a, P, *_ in activities}
-d_norm = {a: d for a, _, d, *_ in activities}
+d_norm = {a: d  for a, _, d,  *_ in activities}
 d_crash = {a: dc for a, _, _, _, dc, _ in activities}
 c_norm = {a: cn for a, _, _, cn, _, _ in activities}
 c_crash = {a: cc for a, _, _, _, _, cc in activities}
@@ -197,19 +197,6 @@ print()
 
 
 # ============================================================
-# 4) TERMINAL ACTIVITIES (not used as predecessor by any other)
-# ============================================================
-
-terminal_activities = [
-    a for a in names
-    if all(a not in P for _, P, *_ in activities)
-]
-
-print("Terminal activities (no successors):", terminal_activities)
-print()
-
-
-# ============================================================
 # 5) TIME–COST TRADE-OFF LP (AoN, FIXED PRECEDENCE)
 # ============================================================
 
@@ -245,7 +232,7 @@ def solve_time_cost_lp(T_target):
         m += y[i] >= d_crash[i]
         m += y[i] <= d_norm[i]
 
-    # precedence (corrected): t[i] >= t[p] + y[p]
+    # precedence: t[i] >= t[p] + y[p]
     for i in names:
         if preds[i]:
             for p in preds[i]:
@@ -253,8 +240,15 @@ def solve_time_cost_lp(T_target):
         else:
             m += t[i] >= 0
 
-    # project completion constraint: terminal activities must finish by T_target
-    for i in terminal_activities:
+    # build successor list and terminal activities (no successors)
+    succs_local = {a: [] for a in names}
+    for a in names:
+        for p in preds[a]:
+            succs_local[p].append(a)
+    terminal_local = [a for a in names if not succs_local[a]]
+
+    # project completion constraint for terminal activities
+    for i in terminal_local:
         m += t[i] + y[i] <= T_target
 
     m.solve(pl.PULP_CBC_CMD(msg=False))
@@ -286,16 +280,12 @@ print()
 due_date = 220
 penalty = 150
 
-# iterate T from current normal duration (T_norm) down to deadline (220)
-T_values = list(range(int(T_norm), due_date - 1, -1))
-
 rows = []
-for T_target in T_values:
+for T_target in range(int(T_norm), due_date - 1, -1):
     direct, _, _ = solve_time_cost_lp(T_target)
     rows.append((T_target, direct))
 
 results_df = pd.DataFrame(rows, columns=["T", "DirectCost"])
-
 results_df["Penalty"] = results_df["T"].apply(
     lambda T: penalty * max(0, T - due_date)
 )
